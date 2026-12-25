@@ -573,7 +573,15 @@ if (PREVIEW) {                                   // a new version of the preview
   const back = d => { if (!d || !pages[d.tab]) return; ({ tab, ym, filt, stack } = d); draw(); drawSheet(); };
   hot?.ready ? hot.ready(back) : back(hot?.data);
 } else {
-  navigator.serviceWorker?.register('sw.js').catch(() => {});
+  /* a new version loads itself: looked for at every return to the app, shown once nothing is open, being typed or waiting to be undone */
+  const sw = navigator.serviceWorker; let had = !!sw?.controller, reg, looked = Date.now();
+  sw?.register('sw.js').then(r => { reg = r; }).catch(() => {});
+  document.addEventListener('visibilitychange', () => { if (!document.hidden && reg && Date.now() - looked > 6e4) { looked = Date.now(); reg.update().catch(() => {}); } });
+  sw?.addEventListener('controllerchange', () => {
+    if (!had) { had = true; return; }
+    const t = setInterval(() => { if (stack.length || gbusy || find || !$('#toast').hidden || !canSave) return; clearInterval(t); try { sessionStorage.setItem('esap-tab', tab); } catch {} location.reload(); }, 500);
+  });
+  try { const t = sessionStorage.getItem('esap-tab'); sessionStorage.removeItem('esap-tab'); if (pages[t] && t !== tab) { tab = t; draw(); } } catch {}
   navigator.storage?.persist?.().catch(() => {});
   const home = navigator.standalone || matchMedia('(display-mode: standalone)').matches;
   addEventListener('beforeinstallprompt', e => { e.preventDefault(); askInstall = e; if (top()?.v === 'install') drawSheet(true); });
