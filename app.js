@@ -34,7 +34,7 @@ const norm = s => String(s ?? '').trim().replace(/\s+/g, ' ').toLowerCase();
 /* ---------- data ----------
  clients: {id,name,phone,note}
  jobs:    {id,t:'s' shoot | 'p' package, c:client id, n:name of the work, d:date, u:1 no date agreed yet (d is then the day it was written),
-           e:deliver by, cal:day and time last sent to the phone's calendar, h:time, l:place, p:price, st:0..2,
+           e:deliver by, cal:'g' + day and time last sent to Google Calendar, h:time, l:place, p:price, st:0..2,
            q:videos agreed, k:videos delivered, pk:package id the shoot belongs to, m:note, pay:[{id,a:amount,d:date,n:when typed,b:1 came to the card}]}
  costs:   {id,n:what for,a:amount,d:date,m:note,w:when typed,b:1 paid by card}
  purse:   {a:cash counted by hand, d:date, t:when} or null; card: the same for the money on the card, or null while it was never typed in.
@@ -92,6 +92,7 @@ function save() {
   catch { canSave = false; }
 }
 db = load();
+const lost = !db;
 if (!db) { db = fresh(); if (PREVIEW) examples(db); save(); }
 else if (PREVIEW && (!db.purse || db.purse.ex) && !db.card && db.jobs.length && [...db.jobs, ...db.clients, ...db.costs].every(o => o.ex)) { db = { ...db, clients: [], jobs: [], costs: [], moves: [] }; examples(db); save(); }  // untouched old examples give way to the new
 
@@ -133,9 +134,47 @@ function toast(text, label, fn) {
 const hush = () => { $('#toast').hidden = true; undo = null; };
 function change(fn, text, back) {
   const was = JSON.stringify(db); fn(); save(); hush();
-  if (text) toast(text, back && 'Qaytarıw', back && (() => { db = JSON.parse(was); save(); hush(); draw(); drawSheet(true); }));
+  if (text) toast(text, back && 'Qaytarıw', back && (() => { db = JSON.parse(was); save(); hush(); draw(); drawSheet(true); sync(); }));
   if (!canSave) toast('Bul jerde jazıwlar saqlanbaydı');
+  sync();
 }
+
+/* ---------- Google Calendar by itself ----------
+   A small script in the person's own Google account (src/calendar.gs) keeps one event per shoot. Its address and key stay on this phone, outside db and outside the backup.
+   What was sent is kept as a fingerprint per shoot, and every pass sends only the difference, so nothing is lost offline and nothing doubles. No sums are sent. */
+const GKEY = 'esap-v1-gcal', GS = "// Esap -> Google Calendar. Bul kod tek sizge arnalgan, hesh kimge jibermen.\nvar KEY = '__KEY__';\nfunction doGet() { return ContentService.createTextOutput('Esap: tayar'); }\nfunction doPost(e) {\n  var q; try { q = JSON.parse(e.postData.contents); } catch (x) { return say({ e: 'bad' }); }\n  if (!q || q.k !== KEY) return say({ e: 'key' });\n  var lock = LockService.getScriptLock(); lock.waitLock(25000);\n  try {\n    var cal = CalendarApp.getDefaultCalendar(), P = PropertiesService.getScriptProperties(), r = { ok: 1, done: [], gone: [], bad: [] };\n    (q.set || []).forEach(function (x) { try { put(cal, P, x); r.done.push(x.i); } catch (err) { r.bad.push(x.i); } });\n    (q.del || []).forEach(function (i) { try { var ev = find(cal, P, { i: i }); if (ev) ev.deleteEvent(); P.deleteProperty(i); r.gone.push(i); } catch (err) { r.bad.push(i); } });\n    return say(r);\n  } finally { lock.releaseLock(); }\n}\nfunction say(o) { return ContentService.createTextOutput(JSON.stringify(o)).setMimeType(ContentService.MimeType.JSON); }\n// only events marked by Esap; x.m: the person sent this one by the button before\nfunction find(cal, P, x) {\n  var id = P.getProperty(x.i), ev = null; try { ev = id && cal.getEventById(id); } catch (err) {}\n  if (ev && ev.getTag('esap') === x.i && cal.getEvents(ev.getStartTime(), ev.getEndTime()).some(function (o) { return o.getId() === id; })) return ev;\n  if (!x.s) return null;\n  var t = +new Date(x.s), near = cal.getEvents(new Date(t - 864e5), new Date(t + 1728e5));\n  return near.filter(function (o) { return o.getTag('esap') === x.i; })[0] ||\n    (x.m && near.filter(function (o) { return !o.getTag('esap') && o.getTitle() === x.t && +o.getStartTime() === t; })[0]) || null;\n}\nfunction put(cal, P, x) {\n  var ev = find(cal, P, x), a = new Date(x.s), b = new Date(x.e);\n  if (ev) x.day ? ev.setAllDayDate(a) : ev.setTime(a, b);\n  else ev = x.day ? cal.createAllDayEvent(x.t, a) : cal.createEvent(x.t, a, b);\n  ev.setTag('esap', x.i); P.setProperty(x.i, ev.getId());\n  ev.setTitle(x.t); ev.setLocation(x.l || ''); ev.removeAllReminders(); ev.addPopupReminder(x.a);\n}\n";
+let G = {}; try { G = JSON.parse(localStorage.getItem(GKEY)) || {}; } catch {}
+if (!G.m || typeof G.m !== 'object' || lost) G.m = {};          // entries that could not be read are not entries deleted: their events stay
+const keepG = () => { try { localStorage.setItem(GKEY, JSON.stringify(G)); } catch {} };
+const gurl = t => { const m = String(t).match(/script\.google\.com\/(?:a\/macros\/[^/\s]+|macros(?:\/u\/\d+)?)\/s\/([\w-]{20,})\/exec/); return m ? `https://script.google.com/macros/s/${m[1]}/exec` : ''; };
+const gscript = () => { if (!G.k) { G.k = [...crypto.getRandomValues(new Uint8Array(20))].map(b => b.toString(16).padStart(2, '0')).join(''); keepG(); } return GS.replace('__KEY__', G.k); };
+const gtitle = j => (j.n + ': ' + client(j.c).name).slice(0, 300);
+const mark = j => { let a = 5381, b = 52711; for (const c of JSON.stringify([gtitle(j), j.d, j.h, j.l])) { const n = c.charCodeAt(0); a = Math.imul(a, 33) ^ n; b = Math.imul(b, 31) ^ n; } return (a >>> 0).toString(36) + (b >>> 0).toString(36); };
+const toSend = j => j.t === 's' && !j.u && !j.ex && (G.m[j.id] || j.d >= today() && !j.st);
+const gdiff = () => { const all = db.jobs.filter(toSend), ids = new Set(all.map(j => j.id)); return { set: all.filter(j => G.m[j.id] !== mark(j)), del: Object.keys(G.m).filter(i => !ids.has(i)) }; };
+const gitem = j => { const d = j.h ? local(j.d) : new Date(j.d + 'T12:00:00Z'); if (j.h) d.setHours(...j.h.split(':')); return { i: j.id, t: gtitle(j), l: j.l, s: d.toISOString(), e: new Date(+d + 72e5).toISOString(), a: j.h ? 1440 : 720, ...(j.h ? {} : { day: 1 }), ...(j.cal ? { m: 1 } : {}) }; };
+async function gpost(url, o) {                   // plain text keeps the browser from asking first (Apps Script can't answer that)
+  const c = new AbortController(), t = setTimeout(() => c.abort(), 45e3);
+  try { const r = await fetch(url, { method: 'POST', body: JSON.stringify({ k: G.k, ...o }), credentials: 'omit', signal: c.signal }), x = await r.text(); try { return JSON.parse(x) || { e: 'addr' }; } catch { return { e: 'addr' }; } }
+  catch { return { e: 'net' }; } finally { clearTimeout(t); }
+}
+let gbusy = false, gtimer;
+async function sync() {
+  if (PREVIEW || !G.u || gbusy) return; clearTimeout(gtimer); const was = G.e || ''; let { set, del } = gdiff(); if (!was && !set.length && !del.length) return; gbusy = true;
+  while (G.u && (set.length || del.length)) {
+    set = set.slice(0, 15); del = del.slice(0, 15); const sent = Object.fromEntries(set.map(j => [j.id, mark(j)])), url = G.u;
+    const r = navigator.onLine === false ? { e: 'net' } : await gpost(url, { set: set.map(gitem), del }); if (G.u !== url) break;
+    if (!r.ok) { G.e = ['net', 'key', 'addr'].includes(r.e) ? r.e : 'cal'; break; }
+    const list = a => Array.isArray(a) ? a : [], done = list(r.done).filter(i => sent[i]), gone = list(r.gone).filter(i => del.includes(i));
+    for (const i of done) G.m[i] = sent[i]; for (const i of gone) delete G.m[i];
+    G.e = list(r.bad).length || !(done.length + gone.length) ? 'cal' : ''; if (done.length + gone.length) G.at = Date.now(); keepG(); if (G.e) break;
+    ({ set, del } = gdiff());
+  }
+  gbusy = false; const n = gdiff(); if (!n.set.length && !n.del.length) G.e = ''; keepG();
+  if (G.u && G.e) gtimer = setTimeout(sync, 6e4);
+  if (!top()?.f) { if (was !== G.e || tab === 'set') draw(); drawSheet(true); }        // never redraws a form that is being typed in
+}
+const GERR = { net: 'Internet bolmaǵanı ushın ele jiberilmedi. Internet shıqqanda ózi ketedi.', key: 'Google daǵı kod basqa. Kodtı qayta kóshirip, ornına qoyıń.', addr: 'Google daǵı kod juwap bermedi. Sazlaw betinen qayta qosıń.', cal: 'Google Calendar qabıl etpedi. Ózi qayta jiberip kóredi.' };
 
 /* ---------- pictures ---------- */
 const I = {
@@ -171,6 +210,7 @@ const pages = {
     <section><button type="button" class="cash purse" data-a="${w ? 'open' : 'new'}" data-v="${w ? 'purse' : 'fpurse'}"><b>Mende bar pul</b>${w ? `<span class="num x">${nf(w.now)}</span>${w.split ? `<span class="two"><span>Naqt<span class="num">${nf(w.cash.now)}</span></span><span>Kartada<span class="num">${nf(w.card.now)}</span></span></span>` : `<span>${w.outs.length ? `Jumsaǵanım: ${nf(w.minus)}. ` : ''}Qayda jumsalǵanın kóriw</span>`}` : '<span>Házir naqt hám kartada qansha pul bar ekenin jazıń, sonnan keyin esaplap baraman</span>'}${ic('next')}</button><button type="button" class="btn soft" style="margin-top:10px" data-a="new" data-v="fcost">Shıǵın jazıw</button></section>
     <section><h2>Házirgi jumıslarım</h2>${all.length ? `${rest ? `<p class="sub" style="margin-top:4px">Klientler ele beretuǵın pul: <b class="owe">${som(rest)}</b></p>` : ''}${list(all.slice(0, 6), j => jobCard(j, { day: 1 }))}${all.length > 6 ? `<button type="button" class="btn soft" data-a="open" data-v="going">Jáne ${all.length - 6} jumıs</button>` : ''}` : `<p class="empty">${db.jobs.length ? 'Hámme jumıs tapsırılǵan hám puli alınǵan.' : 'Klient xabarlassa, tómendegi + túymesin basıp, onı usı jerge qosıń.'}</p>`}</section>
     <section><h2>${monthName(ym)} esabı</h2><div class="sums"><p><span>Klientler berdi</span><span class="num">${nf(m.got)}</span></p><p><span>Jumsadım</span><span class="num">${m.spent ? '−' : ''}${nf(m.spent)}</span></p><p class="end"><span>Taza paydam</span><span class="num${m.net < 0 ? ' owe' : ''}">${nf(m.net)}</span></p></div>${m.costs.length ? `<button type="button" class="btn soft" style="margin-top:14px" data-a="open" data-v="costs">${monthName(ym)} shıǵınların kóriw</button>` : ''}</section>
+    ${G.u && (G.e === 'key' || G.e === 'addr' || G.e === 'cal') ? `<div class="note"><b>Jumıslar Google Calendar ǵa túspey atır.</b> ${GERR[G.e]}<button type="button" class="btn" data-a="tab" data-v="set">Sazlawdı ashıw</button></div>` : ''}
     ${old ? `<div class="note">Jazıwlarıńızdıń nusqası ${meta.saved ? 'eskirdi' : 'ele alınbaǵan'}. Telefon joǵalsa, tek nusqadan qaytarıladı.<button type="button" class="btn" data-a="open" data-v="backup">Nusqa saqlaw</button></div>` : ''}
     ${ex ? `<div class="note">${PREVIEW ? 'Bul kórip shıǵıw nusqası. ' : ''}Bul jerdegi klientler hám pullar oylap tabılǵan <b>mısal</b>.<button type="button" class="btn" data-a="noex">Mısallardı óshiriw</button></div>` : ''}`;
   },
@@ -188,7 +228,8 @@ const pages = {
     return `<header class="bar"><h1>Sazlaw</h1></header>
     <section><h2>Jumıs túrleri hám bahası</h2>${list(db.kinds, o => item(o, 'fkind'))}<button type="button" class="btn soft" style="margin-top:14px" data-a="new" data-v="fkind">Jumıs túrin qosıw</button></section>
     <section><h2>Aylıq paketler</h2>${list(db.plans, o => item(o, 'fplan'))}<button type="button" class="btn soft" style="margin-top:14px" data-a="new" data-v="fplan">Paket qosıw</button></section>
-    <section><h2>Jazıwlar qayda turadı?</h2><p style="margin:8px 0 14px">${PREVIEW ? 'Bul kórip shıǵıw nusqasında jazıwlar tek usı telefonda turadı hám óshiwi múmkin. Haqıyqıy klientlerdi ornatılǵan nusqada jazıń.' : 'Tek usı telefonda, usı baǵdarlamanıń ishinde. Internetke jiberilmeydi, basqa hesh kim kórmeydi.'}</p><p style="margin-bottom:14px">Telefon joǵalsa yamasa baǵdarlama ekrannan óshirilse, jazıwlar da óshedi. Sonıń ushın háptesine bir ret nusqasın saqlap turıń.</p>
+    ${PREVIEW ? '' : `<section><h2>Google Calendar</h2>${G.u ? `<p style="margin:8px 0 14px">${G.e ? GERR[G.e] : 'Qosılǵan. Túsirilimler kalendarǵa ózi túsedi, eskertiw 1 kún aldın keledi.'}</p><div class="stack">${G.e ? '<button type="button" class="btn" data-a="gsend">Házir jiberiw</button>' : ''}${G.e === 'key' || G.e === 'addr' ? '<button type="button" class="btn soft" data-a="new" data-v="fgcal">Qayta qosıw</button>' : ''}<button type="button" class="btn soft" data-a="goff">Avtomat jiberiwdi toqtatıw</button></div>` : '<p style="margin:8px 0 14px">Túsirilimler kalendarǵa ózi túsiwi ushın bir ret sazlap qoyıń.</p><button type="button" class="btn soft" data-a="new" data-v="fgcal">Avtomat jiberiwdi qosıw</button>'}</section>`}
+    <section><h2>Jazıwlar qayda turadı?</h2><p style="margin:8px 0 14px">${PREVIEW ? 'Bul kórip shıǵıw nusqasında jazıwlar tek usı telefonda turadı hám óshiwi múmkin. Haqıyqıy klientlerdi ornatılǵan nusqada jazıń.' : 'Tek usı telefonda, usı baǵdarlamanıń ishinde. ' + (G.u ? 'Internetke tek túsirilimlerdiń atı, klienti, kúni, saatı hám ornı jiberiledi, ol da ózińizdiń Google Calendar ıńızǵa. Pullar jiberilmeydi.' : 'Internetke jiberilmeydi, basqa hesh kim kórmeydi.')}</p><p style="margin-bottom:14px">Telefon joǵalsa yamasa baǵdarlama ekrannan óshirilse, jazıwlar da óshedi. Sonıń ushın háptesine bir ret nusqasın saqlap turıń.</p>
     <div class="stack"><button type="button" class="btn" data-a="open" data-v="backup">Nusqa saqlaw</button><button type="button" class="btn soft" data-a="new" data-v="restore">Nusqadan qaytarıw</button></div><p class="sub" style="margin-top:12px">${meta.saved ? 'Sońǵı nusqa: ' + dayLong(iso(new Date(meta.saved))) : 'Ele nusqa alınbaǵan.'}</p></section>
     <section>${!db.jobs.length && !db.clients.length && !db.costs.length ? '<button type="button" class="btn soft" data-a="addex">Mısallar menen kóriw</button>' : '<button type="button" class="btn bad" data-a="open" data-v="wipe">Barlıq jazıwdı óshiriw</button>'}</section>`;
   }
@@ -236,9 +277,10 @@ function sameDay(f, id) {
 }
 const pays = j => j.pay.length ? `<h3>Bergen pulları</h3>${j.pay.slice().sort(byDate).map(p => `<button type="button" class="edit" data-a="editpay" data-id="${esc(p.id)}"><span>${day(p.d)}<br><span class="sub">${p.b ? 'kartaǵa' : 'naqt'}</span></span><span class="num">${nf(p.a)}</span></button>`).join('')}` : '';
 const cashBox = j => { const o = left(j), over = paid(j) - j.p; return `<div class="cash${o ? '' : ' done'}"><p><b>${o ? 'Qaldı' : !j.p ? 'Bahası ele kelisilmegen' : over > 0 ? 'Artıq berdi' : 'Pulın tolıq berdi'}</b></p>${o || over > 0 && j.p ? `<span class="num x">${nf(o || over)}</span>` : ''}<div class="two"><div>Kelisildi<span class="num">${nf(j.p)}</span></div><div>Berdi<span class="num">${nf(paid(j))}</span></div></div></div>`; };
-const calKey = j => j.d + (j.h ? 'T' + j.h : '');
-const alarmAt = j => { const t = local(j.d); t.setDate(t.getDate() - 1); j.h ? t.setHours(...j.h.split(':')) : t.setHours(12); return +t; };   // one day before
-const calBtn = j => j.t !== 's' || j.u || j.st || alarmAt(j) <= Date.now() ? '' : `<button type="button" class="btn soft" style="margin-top:12px" data-a="open" data-v="cal" data-id="${esc(j.id)}">${ic('bell')}1 kún aldın eskertiw qoyıw</button>${j.cal ? `<p class="sub" style="margin-top:8px">${j.cal === calKey(j) ? 'Kalendarǵa jiberilgen.' : 'Kúni ózgergen: kalendarǵa qayta jiberiń, ondaǵı eskisin óshiriń.'}</p>` : ''}`;
+const calKey = j => 'g' + j.d + (j.h ? 'T' + j.h : ''), calSent = j => !!j.cal && j.cal[0] === 'g';                  // a mark without g is from the old share list
+const alarmAt = j => { const t = local(j.d); t.setDate(t.getDate() - 1); j.h ? t.setHours(...j.h.split(':')) : t.setHours(23, 59); return +t; };   // one day before
+const calBtn = j => G.u ? '' : j.t !== 's' || j.u || j.st || alarmAt(j) <= Date.now() ? '' : `<button type="button" class="btn soft" style="margin-top:12px" data-a="open" data-v="cal" data-id="${esc(j.id)}">${ic('bell')}1 kún aldın eskertiw qoyıw</button>${calSent(j) ? `<p class="sub" style="margin-top:8px">${j.cal === calKey(j) ? 'Google Calendar ǵa jiberilgen.' : 'Kúni ózgergen: Google Calendar ǵa qayta jiberiń, ondaǵı eskisin óshiriń.'}</p>` : ''}`;
+const calLine = j => { if (!G.u || j.t !== 's' || j.u || !toSend(j)) return ''; const ok = G.m[j.id] === mark(j); return `<p class="sub gline${ok ? ' ok' : ''}">${ic('bell')}<span>${ok ? 'Google Calendar da bar.' + (j.st || alarmAt(j) <= Date.now() ? '' : ' Eskertiw 1 kún aldın keledi.') : gbusy || !G.e ? 'Google Calendar ǵa jiberilip atır.' : GERR[G.e]}</span></p>`; };
 
 const sheets = {
   add: () => `<h2>Ne qosasız?</h2><div style="margin-top:8px"><button type="button" class="pick" data-a="new" data-v="fshoot">${ic('cam')}<b>Klient jumısı</b><span class="sub">Kelisilgen pul, bergeni, kúni</span></button><button type="button" class="pick" data-a="new" data-v="fpack">${ic('box')}<b>Aylıq paket</b><span class="sub">Neshe video, neshewi tapsırıldı</span></button><button type="button" class="pick" data-a="new" data-v="fpay">${ic('cash')}<b>Klient pul berdi</b><span class="sub">Qalǵan pulınan alınadı</span></button><button type="button" class="pick" data-a="new" data-v="fcost">${ic('out')}<b>Shıǵın</b><span class="sub">Tamaq, jol, texnika</span></button></div>${shut}`,
@@ -249,7 +291,7 @@ const sheets = {
     ${j.t === 's' ? `<div class="seg" role="group" aria-label="Jumıs qay jerde">${ST.map((n, i) => `<button type="button" data-a="st" data-n="${i}" aria-pressed="${j.st === i}">${n}</button>`).join('')}</div>`
       : `<div class="count"><button type="button" data-a="step" data-id="${esc(j.id)}" data-n="-1" aria-label="Birewin kemeytiw">${ic('minus')}</button><div><span class="num">${j.k}/${j.q}</span><p class="sub">${j.k >= j.q ? 'hámmesi tapsırıldı' : 'tapsırıldı, ' + (j.q - j.k) + ' video qaldı'}</p></div><button type="button" data-a="step" data-id="${esc(j.id)}" data-n="1" aria-label="Jáne bir video tapsırıldı">${ic('plus')}</button></div>`}
     ${pack ? `<button type="button" class="edit" style="margin-top:14px" data-a="job" data-id="${esc(pack.id)}"><span><b>${esc(pack.n)} paketi</b><br><span class="sub">${pack.k}/${pack.q} video tapsırıldı</span></span>${ic('next')}</button>` : cashBox(j) + `<button type="button" class="btn" style="margin-top:12px" data-a="new" data-v="fpay" data-id="${esc(j.id)}">Klient pul berdi</button>` + pays(j)}
-    ${calBtn(j)}
+    ${calBtn(j)}${calLine(j)}
     ${sub.length ? `<h3>Paket túsirilimleri</h3><ul>${sub.map(x => `<li><button type="button" class="row" data-a="job" data-id="${esc(x.id)}"><b>${esc(x.n)}</b><span class="sub">${ST[x.st]}</span><span class="sub">${dayOf(x)}</span></button></li>`).join('')}</ul>` : ''}
     <div class="stack" style="margin-top:20px">${j.t === 'p' ? '<button type="button" class="btn soft" data-a="renew">Keyingi ayǵa jańa paket ashıw</button>' : ''}<button type="button" class="btn soft" data-a="new" data-v="${j.t === 'p' ? 'fpack' : 'fshoot'}" data-id="${esc(j.id)}">Ózgertiw</button><button type="button" class="btn bad" data-a="deljob">Óshiriw</button></div>${shut}`;
   },
@@ -296,9 +338,19 @@ const sheets = {
   fmove: s => `<h2>Puldı awıstırıw</h2><p style="margin-top:8px">Bul shıǵın emes, barlıq pulıńız ózgermeydi.</p>${how(s.f, ['Kartadan naqtqa', 'Naqttan kartaǵa'])}${cashInp(s.f, 'a', 'Qansha, so’m')}${inp(s.f, 'd', 'Kúni', 'type="date" required')}${err(s)}${s.id ? '<button type="button" class="btn bad" style="margin-top:12px" data-a="delmove">Óshiriw</button>' : ''}${foot()}`,
   going: () => `<h2>Házirgi jumıslarım</h2>${list(now(), j => jobCard(j, { day: 1 }))}${shut}`,
   cal(s) {
-    const j = job(s.id); if (!j) return null;
-    return `<h2>1 kún aldın eskertiw</h2><p style="margin-top:10px">Esap jabıq turǵanda ózi eskerte almaydı. Jumıstı telefonnıń <b>Calendar</b> baǵdarlamasına qossańız, eskertiwdi sol jiberedi.</p><p style="margin-top:10px"><b>${esc(j.n)}</b>, ${esc(client(j.c).name)}<br>${dayOf(j)}</p>
-    ${PREVIEW ? '<div class="note" style="margin:16px 0 0">Kórip shıǵıw nusqasında bul túyme islemeydi. Ol telefonǵa ornatılǵan baǵdarlamada isleydi.</div>' : '<ol class="steps" style="padding:0;list-style:none"><li><span>Tómendegi túymeni basıń</span></li><li><span>Shıqqan dizimnen <b>Calendar</b> dı saylań</span></li><li><span><b>Add</b> ti basıń</span></li></ol><button type="button" class="btn" data-a="cal">Kalendarǵa jiberiw</button>'}${shut}`;
+    const j = job(s.id); if (!j) return null; const head = `<h2>1 kún aldın eskertiw</h2><p style="margin-top:10px"><b>${esc(j.n)}</b>, ${esc(client(j.c).name)}<br>${dayOf(j)}</p>`;
+    if (!j.h) return `${head}<p style="margin:14px 0 18px">Aldın saatın jazıń. Eskertiw bir kún aldın, sol saatta keledi.</p><button type="button" class="btn" data-a="new" data-v="fshoot" data-id="${esc(j.id)}">Saatın jazıw</button>${shut}`;
+    const u = gcal(j), li = t => `<li><span>${t}</span></li>`, ol = (...t) => `<ol class="steps" style="padding:0;list-style:none">${t.map(li).join('')}</ol>`;
+    return `${head}<p style="margin-top:14px">Jumıs Google Calendar ǵa ótedi, eskertiwdi sol jiberedi. Oǵan klienttiń atı, kúni, saatı hám ornı jazıladı, pul jazılmaydı.</p>
+    ${PREVIEW ? '' : '<h3>Avtomat</h3><p style="margin-bottom:12px">Bir ret sazlaysız, keyin hár jumıs kalendarǵa ózi túsedi.</p><button type="button" class="btn" data-a="new" data-v="fgcal">Avtomat jiberiwdi qosıw</button><h3>Yamasa hár jumıstı qolda jiberiw</h3>'}
+    <details class="once"${db.jobs.some(calSent) ? '' : ' open'}><summary>Bir ret sazlap qoyıń</summary>${ol('<b>Google Calendar</b> baǵdarlamasın ashıń. Eskertiwge ruqsat sorasa, <b>«Разрешить»</b> di basıń', 'Joqarıda shep jaqtaǵı <b>≡</b> belgisin, soń eń tómendegi <b>«Настройки»</b> di basıń', 'Óz kalendarıńızdı saylań', '<b>«Добавить ещё одно уведомление»</b> di basıp, <b>1 день</b> di saylań')}</details>
+    ${PREVIEW ? '<div class="note" style="margin:16px 0 0">Kórip shıǵıw nusqasında bul túyme islemeydi. Ol telefonǵa ornatılǵan baǵdarlamada isleydi.</div>' : `<p style="margin-top:16px"><b>Hár jumısta</b></p>${ol('Tómendegi túymeni basıń', 'Ashılǵan jerde <b>«Сохранить»</b> dı basıń')}<a class="btn soft" data-a="cal" href="${esc(u.app)}">Google Calendar dı ashıw</a><p class="sub" style="margin:16px 0 8px">Hesh nárse ashılmasa:</p><a class="btn soft" data-a="cal" href="${esc(u.web)}" target="_blank" rel="noopener noreferrer">Brauzerde ashıw</a>`}${shut}`;
+  },
+  fgcal(s) {
+    const li = (t, x = '') => `<li><span>${t}${x}</span></li>`;
+    return `<h2>Google Calendar ǵa avtomat</h2><p style="margin-top:10px">Bir ret sazlaysız. Keyin Esap ta saqlanǵan hár túsirilim kalendarǵa ózi túsedi, eskertiw 1 kún aldın keledi. Klienttiń atı, kúni, saatı hám ornı ótedi, pul ótpeydi.</p>
+    <ol class="steps" style="padding:0;list-style:none">${li('Kodtı kóshirip alıń. Onı hesh kimge jibermeń.', `<button type="button" class="btn soft" style="margin-top:10px" data-a="gcopy">Kodtı kóshirip alıw</button><span id="copybox"></span>`)}${li('<b>Safari</b> de <b>script.new</b> dep jazıp ashıń hám Google ǵa kiriń')}${li('Ondaǵı tekstti óshirip, kodtı qoyıń. Soń disketa belgisin basıń')}${li('<b>«Начать развертывание»</b>, soń <b>«Новое развертывание»</b> di basıń')}${li('Shesterenkanı basıp, <b>«Веб-приложение»</b> ni saylań. <b>«У кого есть доступ»</b> degende <b>«Все»</b> bolsın. Soń <b>«Начать развертывание»</b>')}${li('<b>«Предоставить доступ»</b> ti basıp, óz akkauntıńızdı saylań. Google eskertse: <b>«Дополнительно»</b>, soń <b>«Перейти на страницу»</b>')}${li('<b>«URL веб-приложения»</b> di kóshirip, tómenge qoyıń')}</ol>
+    ${inp(s.f, 'u', 'URL веб-приложения', 'inputmode="url" autocapitalize="off" autocorrect="off" spellcheck="false" enterkeyhint="done" placeholder="https://script.google.com/…/exec"')}${err(s)}${s.wait ? '<p class="sub" role="status" style="margin-top:12px">Tekserip atırman…</p>' : ''}${foot('Qosıw')}`;
   },
   costs() {
     const m = month(ym);
@@ -309,7 +361,7 @@ const sheets = {
   fplan: s => `<h2>${s.id ? 'Paketti ózgertiw' : 'Jańa paket túri'}</h2><div class="pair">${inp(s.f, 'n', 'Atı', 'enterkeyhint="done"')}${inp(s.f, 'q', 'Video sanı', 'inputmode="numeric"')}</div>${cashInp(s.f, 'p', 'Bahası, so’m')}<p class="sub" style="margin-top:10px">Aldın ashılǵan paketlerdiń bahası ózgermeydi.</p>${err(s)}${s.id ? '<button type="button" class="btn bad" style="margin-top:12px" data-a="delitem">Óshiriw</button>' : ''}${foot()}`,
   backup: () => `<h2>Nusqa saqlaw</h2><p style="margin:10px 0 18px">Nusqada barlıq klientler, jumıslar, pullar hám shıǵınlar bar. Onı Telegramdaǵı <b>Saved Messages</b> ke yamasa <b>Files</b> qa saqlań. Basqa adamǵa jibermeń.</p><div class="stack">${PREVIEW ? '' : '<button type="button" class="btn" data-a="sharefile">Fayl etip saqlaw</button>'}<button type="button" class="btn${PREVIEW ? '' : ' soft'}" data-a="copy">Tekst etip kóshirip alıw</button></div><div id="copybox"></div>${shut}`,
   restore: s => `<h2>Nusqadan qaytarıw</h2><p style="margin:10px 0 0">Saqlanǵan fayldı saylań yamasa kóshirilgen tekstti qoyıń.</p><div class="f"><label class="btn soft" for="file">Fayl saylaw</label><input id="file" type="file" style="position:absolute;opacity:0;width:1px;height:1px"></div>${area(s.f, 'text', 'Nusqa teksti')}${err(s)}${s.got ? `<div class="note" style="margin:16px 0 0"><b>Nusqada:</b> ${s.got.clients.length} klient, ${s.got.jobs.length} jumıs, ${s.got.costs.length} shıǵın.<br><b>Házir:</b> ${db.clients.length} klient, ${db.jobs.length} jumıs, ${db.costs.length} shıǵın.<br>Házirgi jazıwlardıń ornına nusqa qoyıladı.</div>` : ''}${foot(s.got ? 'Almastırıw' : 'Tekseriw')}`,
-  wipe: s => `<h2>Barlıq jazıwdı óshiriw</h2><p style="margin:10px 0 18px">${db.clients.length} klient, ${db.jobs.length} jumıs hám ${db.costs.length} shıǵın óshedi. Bahalarıńız qaladı. Aldın nusqa saqlap alıń.</p><div class="stack"><button type="button" class="btn" data-a="open" data-v="backup">Nusqa saqlaw</button>${sureBtn(s, 'wipe', 'Óshiriw', 'Anıq óshiriw ushın jáne basıń')}</div>${shut}`,
+  wipe: s => `<h2>Barlıq jazıwdı óshiriw</h2><p style="margin:10px 0 18px">${db.clients.length} klient, ${db.jobs.length} jumıs hám ${db.costs.length} shıǵın óshedi${G.u ? ', Google Calendar ǵa jiberilgen túsirilimler de óshedi' : ''}. Bahalarıńız qaladı. Aldın nusqa saqlap alıń.</p><div class="stack"><button type="button" class="btn" data-a="open" data-v="backup">Nusqa saqlaw</button>${sureBtn(s, 'wipe', 'Óshiriw', 'Anıq óshiriw ushın jáne basıń')}</div>${shut}`,
   install: () => { const ios = /iPhone|iPad|iPod/.test(navigator.userAgent) || (navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1);
     return `<h2>Ekranǵa ornatıń</h2><p style="margin-top:10px">Esap telefonıńızda baǵdarlama bolıp turadı hám internetsiz de ashıladı.</p><ol class="steps" style="padding:0;list-style:none">${ios ? `<li><span>Usı betti <b>Safari</b> de ashıń</span></li><li><span><b>Share</b> ${ic('share')} túymesin basıń. Kórinbese, aldın Safari dıń menyusın basıń: <b>≡</b> yamasa <b>•••</b></span></li><li><span><b>Add to Home Screen</b> ${ic('addbox')} ti saylań</span></li><li><span><b>Open as Web App</b> qosıwlı tursın, keyin <b>Add</b> ti basıń</span></li>` : `<li><span>Brauzerdiń <b>⋮</b> menyusın ashıń</span></li><li><span><b>Install app</b> yamasa <b>Add to Home screen</b> ti basıń</span></li>`}</ol><p><b>Jazıwlardı ekrandaǵı belgiden ashıp jazıń.</b> Bul jerde jazılǵanı ornatılǵan baǵdarlamaǵa ótpeydi.</p><div class="foot"><button type="button" class="btn soft" data-a="back">Ornatpay kóriw</button>${askInstall ? '<button type="button" class="btn" data-a="install">Ornatıw</button>' : ''}</div>`; }
 };
@@ -320,6 +372,7 @@ function blank(v, id, c) {
   const j = id && job(id), t = today();
   if (v === 'fshoot') return j ? { c: client(j.c).name, n: j.n, d: j.u ? '' : j.d, h: j.h, l: j.l, p: j.p || '', pk: j.pk, e: j.e, m: j.m } : { c: c ? client(c).name : '', n: '', d: '', h: '', l: '', p: '', a: '', b: '', pk: '', e: '', m: '' };
   if (v === 'fpack') { const o = db.plans[0] || { n: '', p: '', q: 6 }; return j ? { c: client(j.c).name, n: j.n, d: j.d, e: j.e, q: j.q, p: j.p || '', m: j.m } : { c: '', n: o.n, d: t, e: nextMonthDay(t), q: o.q, p: o.p, a: '', b: '', m: '' }; }
+  if (v === 'fgcal') return { u: '' };
   if (v === 'fpay') return { j: id || '', a: '', b: '', d: t };
   if (v === 'fpurse') { const w = purse(), v = x => x.now < 0 ? '' : String(x.now); return { a: w ? v(w.cash) : '', k: w?.split ? v(w.card) : '' }; }
   if (v === 'fmove') { const x = db.moves.find(o => o.id === id); return x ? { a: x.a, b: x.b ? '1' : '', d: x.d } : { a: '', b: '', d: t }; }
@@ -336,6 +389,14 @@ function useClient(name) {
 }
 /* each returns an error text, or nothing when saved */
 const submits = {
+  fgcal(s) {
+    const u = gurl(s.f.u); if (s.wait) return ' '; if (!G.k) return 'Aldın kodtı kóshirip, Google ǵa qoyıń.'; if (!u) return /\/dev/.test(s.f.u) ? 'Bul sınaw linki. /exec penen pitetuǵın linkti qoyıń.' : 'Link https://script.google.com penen baslanıp, /exec penen pitiwi kerek.';
+    s.wait = 1; gpost(u, {}).then(r => {
+      s.wait = 0; if (!stack.includes(s)) return;
+      if (r.ok) { G.u = u; G.e = ''; keepG(); stack = []; drawSheet(); draw(); toast('Qosıldı. Endi jumıslar kalendarǵa ózi túsedi'); sync(); return; }
+      s.err = r.e === 'key' ? 'Google daǵı kod eski yamasa ózgergen. Kodtı qayta kóshirip qoyıń.' : navigator.onLine === false ? 'Internet joq. Internet shıqqanda qayta basıń.' : r.e === 'net' || r.e === 'addr' ? 'Juwap kelmedi. «У кого есть доступ» degende «Все» turǵanın hám ruqsat berilgenin tekseriń.' : 'Kalendar ashılmadı. Ruqsattı qayta beriń.'; if (top() === s) drawSheet(true);
+    }); return ' ';
+  },
   fshoot(s) {
     const f = s.f; if (!f.c.trim()) return 'Klienttiń atın jazıń.'; let id = s.id;
     change(() => {
@@ -390,13 +451,12 @@ const pack = () => JSON.stringify({ app: 'esap', v: 1, saved: new Date().toISOSt
 const marked = () => { meta.saved = Date.now(); save(); draw(); };
 
 const save_ = file => { const a = document.createElement('a'); a.href = URL.createObjectURL(file); a.download = file.name; a.click(); setTimeout(() => URL.revokeObjectURL(a.href), 6e4); };
-/* a calendar entry in the phone's own time, with an alert one day before (at noon the day before when no hour is set) */
-function ics(j) {
-  const q = t => String(t).replace(/[\\;,]/g, '\\$&').replace(/\r?\n/g, '\\n'), d = j.d.replace(/-/g, ''), n = addDays(j.d, 1).replace(/-/g, ''), title = j.n + ': ' + client(j.c).name;
-  let when; if (j.h) { const [h, m] = j.h.split(':').map(Number), e = new Date(+d.slice(0, 4), +d.slice(4, 6) - 1, +d.slice(6), h + 2, m); when = [`DTSTART:${d}T${two(h)}${two(m)}00`, `DTEND:${iso(e).replace(/-/g, '')}T${two(e.getHours())}${two(e.getMinutes())}00`]; } else when = [`DTSTART;VALUE=DATE:${d}`, `DTEND;VALUE=DATE:${n}`];
-  const enc = new TextEncoder(), fold = l => { let out = '', w = 0; for (const c of l) { const b = enc.encode(c).length; if (w + b > 74) { out += '\r\n '; w = 1; } out += c; w += b; } return out; };
-  return ['BEGIN:VCALENDAR', 'VERSION:2.0', 'PRODID:-//Esap//KAA', 'BEGIN:VEVENT', `UID:${j.id}-${calKey(j).replace(/\W/g, '')}@esap`, `DTSTAMP:${new Date().toISOString().replace(/[-:]|\.\d+/g, '')}`, ...when, 'SUMMARY:' + q(title), ...(j.l ? ['LOCATION:' + q(j.l)] : []),
-    'BEGIN:VALARM', 'ACTION:DISPLAY', 'DESCRIPTION:' + q('Erteń: ' + title), `TRIGGER:${j.h ? '-P1D' : '-PT12H'}`, 'END:VALARM', 'END:VEVENT', 'END:VCALENDAR', ''].map(fold).join('\r\n');
+/* Google Calendar's own "new event" form, filled in: the app on the phone, or its page. Moments go in world time (Z), because the account's zone may differ from the phone's.
+   A link can't carry an alert: that comes from the calendar's own setting (1 day before), set once. No sums in here. */
+function gcal(j) {
+  const a = local(j.d); a.setHours(...j.h.split(':')); const z = t => new Date(t).toISOString().replace(/[-:]|\.\d+/g, ''), q = o => Object.entries(o).map(([k, v]) => k + '=' + encodeURIComponent(v)).join('&');
+  const o = { action: 'TEMPLATE', text: j.n + ': ' + client(j.c).name, dates: z(a) + '/' + z(+a + 72e5), ...(j.l ? { location: j.l } : {}) };
+  return { app: 'googlecalendar://render?' + q(o), web: 'https://calendar.google.com/calendar/render?' + q({ ...o, ctz: Intl.DateTimeFormat().resolvedOptions().timeZone || 'Asia/Samarkand' }) };
 }
 
 /* ---------- drawing ---------- */
@@ -451,12 +511,11 @@ const act = {
   thou(d) { const f = top().f, n = toNum(f[d.v]); if (n && n < 1e8) { f[d.v] = n * 1000; $('#i-' + d.v).value = nf(f[d.v]); live(top()); } },
   copy() { const t = pack(); const ok = () => { marked(); toast('Kóshirildi. Telegramǵa barıp qoyıń'); }, no = () => { $('#copybox').innerHTML = '<label class="f"><span>Tekstti basıp turıp, hámmesin kóshirip alıń</span><textarea readonly rows="4"></textarea></label>'; const a = $('#copybox textarea'); a.value = t; a.focus(); a.select(); };
     try { navigator.clipboard.writeText(t).then(ok, no); } catch { no(); } },
-  async cal() {
-    const s = top(), j = job(s.id), file = new File([ics(j)], 'eskertiw.ics', { type: 'text/calendar' }); let sent = false;
-    if (navigator.canShare?.({ files: [file] })) { try { await navigator.share({ files: [file] }); sent = true; } catch (e) { if (e.name === 'AbortError') return; } }
-    if (!sent) save_(file);
-    change(() => { j.cal = calKey(j); }); back(); draw(); toast('Kalendarda Add basılǵan bolsa, eskertiw 1 kún aldın keledi');
-  },
+  cal() { const j = job(top().id); setTimeout(() => { change(() => { j.cal = calKey(j); }); }, 0); },       // the link itself opens the calendar; the sheet stays for the second link
+  gcopy() { const t = gscript(), no = () => { $('#copybox').innerHTML = '<textarea readonly rows="4" style="margin-top:10px" aria-label="Kod"></textarea>'; const a = $('#copybox textarea'); a.value = t; a.focus(); a.select(); };
+    try { navigator.clipboard.writeText(t).then(() => toast('Kod kóshirildi. Endi Safari de script.new dı ashıń'), no); } catch { no(); } },
+  gsend() { G.e = ''; draw(); sync(); },
+  goff() { G.u = G.e = ''; keepG(); draw(); toast('Toqtatıldı. Kalendardaǵı jumıslar ornında qaladı'); },
   async sharefile() {
     const name = `esap-nusqa-${today()}.txt`, file = new File([pack()], name, { type: 'text/plain' });
     if (navigator.canShare?.({ files: [file] })) { try { await navigator.share({ files: [file] }); marked(); toast('Nusqa saqlandı'); } catch (e) { if (e.name !== 'AbortError') down(); } } else down();
@@ -503,6 +562,9 @@ window.visualViewport?.addEventListener('resize', () => {
 });
 let seen = today(); document.addEventListener('visibilitychange', () => { if (!document.hidden && today() !== seen) { if (ym === seen.slice(0, 7)) ym = today().slice(0, 7); seen = today(); draw(); } });
 
+addEventListener('online', () => sync());
+document.addEventListener('visibilitychange', () => { if (!document.hidden) sync(); });
+
 /* ---------- start ---------- */
 draw();
 if (PREVIEW) {                                   // a new version of the preview keeps what was being typed
@@ -516,5 +578,6 @@ if (PREVIEW) {                                   // a new version of the preview
   const home = navigator.standalone || matchMedia('(display-mode: standalone)').matches;
   addEventListener('beforeinstallprompt', e => { e.preventDefault(); askInstall = e; if (top()?.v === 'install') drawSheet(true); });
   if (!home) open({ v: 'install' });
+  sync();
 }
 }
