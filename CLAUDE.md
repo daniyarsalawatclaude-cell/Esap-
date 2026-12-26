@@ -34,7 +34,7 @@ These rules are for chat replies only. Text inside the app keeps the spelling an
 - Copied from https://github.com/kurbaitaev/ghost-editor at commit `daff16f` (MIT), without the demo media and the Zernio posting skill. Its folder here is `.claude/skills/ghost-editor`; read `~/.claude/skills/ghost-editor` in its guides as that path.
 - Built for a Mac. In a cloud session, `prep.sh`, `build.mjs` and rendering work. These do not, or need something extra:
   - The build loads GSAP from `cdn.jsdelivr.net`. If blocked, copy `gsap.min.js` from the npm package `gsap@3.14.2` into the project and point `index.html` at it.
-  - Face tracking needs `opencv-python-headless` and a model that may not download. Without it, check by eye that captions do not cover the face. Do not use a model file whose checksum differs from the official one.
+  - Face tracking works with `opencv-python-headless` from PyPI. Its model is included in the skill (checksum matches the official OpenCV file).
   - Transcription needs Whisper and its model. Otherwise build `words.whisper.json` from text and timings you have.
   - The B-roll checks need a Gemini key and send frames to Google. Ask the user first.
 - Work on projects in the scratchpad, never inside the skill folder. Do not post or publish videos from this skill.
