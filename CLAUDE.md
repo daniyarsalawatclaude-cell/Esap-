@@ -15,3 +15,16 @@ These rules are for chat replies only. Text inside the app keeps the spelling an
 - Ask the user before `auth login`, cloud rendering, publishing, or anything that spends credits.
 - For a simple cut, join or caption job, `video-montaj` is enough.
 - If `cdn.jsdelivr.net` is blocked, load GSAP from the npm package `gsap` copied next to `index.html`.
+
+# Remotion skills
+
+- The `remotion-*` skills (except `remotion-to-hyperframes`) are copied from https://github.com/remotion-dev/claude-code-plugin at commit `64def5e` (MIT per its plugin manifest).
+- Scaffold with `npx -y create-video@4.0.551 --yes --blank --no-tailwind <folder>`, outside this repository. The skills are written for 4.0.560, so check that a feature exists before relying on it.
+- In a cloud session, render with `--browser-executable=/opt/pw-browsers/chromium`.
+- Remotion is free for individuals and for companies of up to 3 people. If a larger company will use it, tell the user a paid license is needed. Never start a checkout or accept terms without the user's clear yes.
+
+# Which video tool to use
+
+- Cutting, joining, simple captions: `video-montaj`.
+- New animated video or graphics over footage: HyperFrames by default.
+- Remotion when the user asks for it, or for many videos from one template.
