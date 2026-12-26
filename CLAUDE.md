@@ -28,3 +28,15 @@ These rules are for chat replies only. Text inside the app keeps the spelling an
 - Cutting, joining, simple captions: `video-montaj`.
 - New animated video or graphics over footage: HyperFrames by default.
 - Remotion when the user asks for it, or for many videos from one template.
+
+# ghost-editor skill
+
+- Copied from https://github.com/kurbaitaev/ghost-editor at commit `daff16f` (MIT), without the demo media and the Zernio posting skill. Its folder here is `.claude/skills/ghost-editor`; read `~/.claude/skills/ghost-editor` in its guides as that path.
+- Built for a Mac. In a cloud session, `prep.sh`, `build.mjs` and rendering work. These do not, or need something extra:
+  - The build loads GSAP from `cdn.jsdelivr.net`. If blocked, copy `gsap.min.js` from the npm package `gsap@3.14.2` into the project and point `index.html` at it.
+  - Face tracking works with `opencv-python-headless` from PyPI. Its model is included in the skill (checksum matches the official OpenCV file).
+  - Transcription needs Whisper and its model. Otherwise build `words.whisper.json` from text and timings you have.
+  - The B-roll checks need a Gemini key and send frames to Google. Ask the user first.
+- Work on projects in the scratchpad, never inside the skill folder. Do not post or publish videos from this skill.
+- Do not start helper agents for it unless the user asks: they use many tokens.
+- Use it for raw talking-head footage or when the user names one of its styles.
