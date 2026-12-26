@@ -40,3 +40,10 @@ These rules are for chat replies only. Text inside the app keeps the spelling an
 - Work on projects in the scratchpad, never inside the skill folder. Do not post or publish videos from this skill.
 - Do not start helper agents for it unless the user asks: they use many tokens.
 - Use it for raw talking-head footage or when the user names one of its styles.
+
+# Finding and adding skills
+
+- `find-skills` is copied from https://github.com/vercel-labs/skills at commit `cf40f6e`.
+- If `skills.sh` is blocked, search GitHub instead: `gh api -X GET search/repositories -f q='<topic> claude skill' -f sort=stars`.
+- Before adding any skill: read its `SKILL.md` and scripts, check the license, and tell the user in simple words what it does and any risk. Add it only after the user says yes, by copying it into `.claude/skills/`.
+- Check first whether a skill already here does the job. Each extra skill uses more tokens in every session.
